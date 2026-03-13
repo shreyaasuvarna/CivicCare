@@ -1,12 +1,11 @@
-const express = require('express');
-const Complaint = require('../models/Complaint');
-const User = require('../models/User');
-const { protect, adminOnly } = require('../middleware/auth');
+const express = require("express");
+const Complaint = require("../models/Complaint");
+const User = require("../models/User");
+const { protect, adminOnly } = require("../middleware/auth");
 const jwt = require("jsonwebtoken");
 const router = express.Router();
 
 router.post("/login", async (req, res) => {
-
   const { email, password } = req.body;
 
   const ADMIN_EMAIL = "admin@mcc.gov.in";
@@ -14,7 +13,7 @@ router.post("/login", async (req, res) => {
 
   if (email !== ADMIN_EMAIL || password !== ADMIN_PASSWORD) {
     return res.status(401).json({
-      message: "Invalid admin credentials"
+      message: "Invalid admin credentials",
     });
   }
 
@@ -24,22 +23,19 @@ router.post("/login", async (req, res) => {
   //   { expiresIn: "1d" }
   // );
   const token = jwt.sign(
-  { id: "admin123", role: "admin", email: ADMIN_EMAIL },
-  process.env.JWT_SECRET,
-  { expiresIn: "1d" }
-);
-
+    { id: "admin123", role: "admin", email: ADMIN_EMAIL },
+    process.env.JWT_SECRET,
+    { expiresIn: "1d" },
+  );
 
   res.json({
     token,
     user: {
-  name: "Government Admin",
-  email: ADMIN_EMAIL,
-  role: "admin"
-}
-
+      name: "Government Admin",
+      email: ADMIN_EMAIL,
+      role: "admin",
+    },
   });
-
 });
 
 // All admin routes require authentication + admin role
@@ -48,50 +44,68 @@ router.use(protect, adminOnly);
 // @route   GET /api/admin/stats
 // @desc    Get dashboard statistics
 // @access  Admin
-router.get('/stats', async (req, res) => {
+router.get("/stats", async (req, res) => {
   try {
-    const [total, pending, inProgress, resolved, totalUsers] = await Promise.all([
-      Complaint.countDocuments(),
-      Complaint.countDocuments({ status: 'Pending' }),
-      Complaint.countDocuments({ status: 'In Progress' }),
-      Complaint.countDocuments({ status: 'Resolved' }),
-      User.countDocuments({ role: 'user' })
-    ]);
+    const [total, pending, inProgress, resolved, totalUsers] =
+      await Promise.all([
+        Complaint.countDocuments(),
+        Complaint.countDocuments({ status: "Pending" }),
+        Complaint.countDocuments({ status: "In Progress" }),
+        Complaint.countDocuments({ status: "Resolved" }),
+        User.countDocuments({ role: "user" }),
+      ]);
 
     // Category breakdown
     const categoryStats = await Complaint.aggregate([
-      { $group: { _id: '$category', count: { $sum: 1 } } },
-      { $sort: { count: -1 } }
+      { $group: { _id: "$category", count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
     ]);
 
     // Recent activity (last 7 days)
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const recentComplaints = await Complaint.countDocuments({ createdAt: { $gte: sevenDaysAgo } });
+    const recentComplaints = await Complaint.countDocuments({
+      createdAt: { $gte: sevenDaysAgo },
+    });
 
     res.json({
-      stats: { total, pending, inProgress, resolved, totalUsers, recentComplaints },
-      categoryStats
+      stats: {
+        total,
+        pending,
+        inProgress,
+        resolved,
+        totalUsers,
+        recentComplaints,
+      },
+      categoryStats,
     });
   } catch (error) {
-    console.error('Admin stats error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    console.error("Admin stats error:", error);
+    res.status(500).json({ message: "Server error." });
   }
 });
 
 // @route   GET /api/admin/complaints
 // @desc    Get all complaints for admin (more details)
 // @access  Admin
-router.get('/complaints', async (req, res) => {
+router.get("/complaints", async (req, res) => {
   try {
-    const { category, status, page = 1, limit = 20, sort = '-createdAt', search } = req.query;
+    const {
+      category,
+      status,
+      page = 1,
+      limit = 20,
+      sort = "-priority_score",
+      search,
+    } = req.query;
     const query = {};
 
-    if (category && category !== 'All') query.category = category;
-    if (status && status !== 'All') query.status = status;
+    if (category && category !== "All") query.category = category;
+    if (status && status !== "All") query.status = status;
     if (search) {
       query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } }
+        { title: { $regex: search, $options: "i" } },
+        { description: { $regex: search, $options: "i" } },
+        { location: { $regex: search, $options: "i" } },
       ];
     }
 
@@ -100,71 +114,85 @@ router.get('/complaints', async (req, res) => {
       .sort(sort)
       .skip((page - 1) * limit)
       .limit(parseInt(limit))
-      .populate('filedBy', 'name email');
+      .populate("filedBy", "name email")
+      .lean();
 
-    res.json({ complaints, total, pages: Math.ceil(total / limit), currentPage: parseInt(page) });
+    // Ensure priority fields have defaults if missing
+    const complaintsWithDefaults = complaints.map((complaint) => ({
+      ...complaint,
+      priority_score: complaint.priority_score || 5.0,
+      priority_label: complaint.priority_label || "Medium",
+    }));
+
+    res.json({
+      complaints: complaintsWithDefaults,
+      total,
+      pages: Math.ceil(total / limit),
+      currentPage: parseInt(page),
+    });
   } catch (error) {
-    res.status(500).json({ message: 'Server error.' });
+    console.error("Admin complaints error:", error);
+    res.status(500).json({ message: "Server error." });
   }
 });
 
 // @route   PATCH /api/admin/complaints/:id/status
 // @desc    Update complaint status
 // @access  Admin
-router.patch('/complaints/:id/status', async (req, res) => {
+router.patch("/complaints/:id/status", async (req, res) => {
   try {
     const { status, adminNote } = req.body;
-    const validStatuses = ['Pending', 'In Progress', 'Resolved', 'Rejected'];
+    const validStatuses = ["Pending", "In Progress", "Resolved", "Rejected"];
 
     if (!validStatuses.includes(status)) {
-      return res.status(400).json({ message: 'Invalid status value.' });
+      return res.status(400).json({ message: "Invalid status value." });
     }
 
     const updateData = { status };
     if (adminNote !== undefined) updateData.adminNote = adminNote;
-    if (status === 'Resolved') updateData.resolvedAt = new Date();
+    if (status === "Resolved") updateData.resolvedAt = new Date();
 
     const complaint = await Complaint.findByIdAndUpdate(
       req.params.id,
       updateData,
-      { new: true, runValidators: true }
-    ).populate('filedBy', 'name email');
+      { new: true, runValidators: true },
+    ).populate("filedBy", "name email");
 
     if (!complaint) {
-      return res.status(404).json({ message: 'Complaint not found.' });
+      return res.status(404).json({ message: "Complaint not found." });
     }
 
     res.json({ message: `Status updated to "${status}"`, complaint });
   } catch (error) {
-    console.error('Update status error:', error);
-    res.status(500).json({ message: 'Server error.' });
+    console.error("Update status error:", error);
+    res.status(500).json({ message: "Server error." });
   }
 });
 
 // @route   DELETE /api/admin/complaints/:id
 // @desc    Delete a complaint
 // @access  Admin
-router.delete('/complaints/:id', async (req, res) => {
+router.delete("/complaints/:id", async (req, res) => {
   try {
     const complaint = await Complaint.findByIdAndDelete(req.params.id);
     if (!complaint) {
-      return res.status(404).json({ message: 'Complaint not found.' });
+      return res.status(404).json({ message: "Complaint not found." });
     }
-    res.json({ message: 'Complaint deleted successfully.' });
+    res.json({ message: "Complaint deleted successfully." });
   } catch (error) {
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({ message: "Server error." });
   }
 });
 
 // @route   GET /api/admin/users
 // @desc    Get all users
 // @access  Admin
-router.get('/users', async (req, res) => {
+router.get("/users", async (req, res) => {
   try {
-    const users = await User.find({ role: 'user' }).sort('-createdAt');
+    const users = await User.find({ role: "user" }).sort("-createdAt");
     res.json({ users });
   } catch (error) {
-    res.status(500).json({ message: 'Server error.' });
+    res.status(500).json({ message: "Server error." });
   }
 });
 
@@ -183,11 +211,10 @@ router.get('/users', async (req, res) => {
 //   }
 // });
 
-
 // @route   PUT /api/admin/complaint/:id
 // @desc    Update complaint status and action
 // @access  Admin
-router.put('/complaint/:id', async (req, res) => {
+router.put("/complaint/:id", async (req, res) => {
   try {
     const { status, adminNote } = req.body;
 
@@ -208,11 +235,87 @@ router.put('/complaint/:id', async (req, res) => {
 
     res.json({
       message: "Complaint updated successfully",
-      complaint
+      complaint,
     });
-
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+});
+
+// @route   POST /api/admin/migrate-priorities
+// @desc    Migrate all existing complaints to have priority scores and labels
+// @access  Admin
+router.post("/migrate-priorities", async (req, res) => {
+  try {
+    // Find all complaints that don't have priority_label
+    const complaintsToUpdate = await Complaint.find({
+      $or: [
+        { priority_label: null },
+        { priority_label: undefined },
+        { priority_score: null },
+        { priority_score: undefined },
+      ],
+    });
+
+    const CATEGORY_MAP = {
+      "Road & Infrastructure": "Road & Potholes",
+      "Garbage & Sanitation": "Garbage & Sanitation",
+      "Water Supply": "Water Supply",
+      "Street Lights": "Streetlights",
+      "Public Safety": "Power & Electricity",
+      Other: "Noise Pollution",
+    };
+
+    let updated = 0;
+    let skipped = 0;
+
+    for (const complaint of complaintsToUpdate) {
+      try {
+        let priority_score = 5.0;
+        let priority_label = "Medium";
+
+        // Try to get priority from ML API
+        try {
+          const mlResponse = await fetch("http://localhost:5000/prioritize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              complaint: complaint.title + " " + complaint.description,
+              category: CATEGORY_MAP[complaint.category] || "Noise Pollution",
+            }),
+          });
+          if (mlResponse.ok) {
+            const mlData = await mlResponse.json();
+            if (mlData.priority_score) priority_score = mlData.priority_score;
+            if (mlData.priority_label) priority_label = mlData.priority_label;
+          }
+        } catch (mlErr) {
+          console.warn(
+            `ML API error for complaint ${complaint._id}: ${mlErr.message}`,
+          );
+        }
+
+        // Update complaint
+        complaint.priority_score = complaint.priority_score || priority_score;
+        complaint.priority_label = complaint.priority_label || priority_label;
+        await complaint.save();
+        updated++;
+      } catch (err) {
+        console.error(
+          `Failed to update complaint ${complaint._id}: ${err.message}`,
+        );
+        skipped++;
+      }
+    }
+
+    res.json({
+      message: `Migration complete. Updated: ${updated}, Skipped: ${skipped}`,
+      updated,
+      skipped,
+    });
+  } catch (error) {
+    console.error("Migration error:", error);
+    res.status(500).json({ message: "Migration failed." });
   }
 });
 
